@@ -1,0 +1,5 @@
+numpy>=1.26
+pandas>=2.1
+matplotlib>=3.8
+pymc>=5.10      # 베이지안 모형 (01-small-area-mortality)
+arviz>=0.17     # 수렴 진단
