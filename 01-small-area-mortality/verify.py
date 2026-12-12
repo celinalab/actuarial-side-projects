@@ -4,10 +4,13 @@
    그리고 data/raw/ 의 실제 파일에서 연령군 합이 '계' 행과 같은지
 2) Lee–Carter: 잡음 없는 Lee–Carter 식에서 a, b, k를 정확히 되찾는지 (가중최소제곱)
 3) 기대여명: 사망률이 일정(m = 0.05)하면 65세 기대여명이 정확히 1/m = 20년인지
+4) 베이지안 모델: 모델 식대로 만든 가상 자료(정답을 아는 자료)에서 진짜 사망률이
+   90% 사후구간에 약 90% 들어가는지, 지역 차이의 크기(σ_a, σ_δ)를 되찾는지 (약 1분, --quick 이면 생략)
 
 실행: python verify.py
 """
 
+import argparse
 import sys
 import tempfile
 from pathlib import Path
@@ -16,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 from kosis_data import to_long
-from models import fit_lee_carter, life_expectancy
+from models import bayes_fitted, fit_bayes, fit_lee_carter, life_expectancy
 
 HERE = Path(__file__).resolve().parent
 
@@ -26,6 +29,10 @@ def check(cond, msg):
     if not cond:
         sys.exit(1)
 
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--quick", action="store_true", help="베이지안 검증(약 1분) 생략")
+args = ap.parse_args()
 
 # ---------------------------------------------------------------- 1) 자료 정리
 with tempfile.TemporaryDirectory() as tmp:
@@ -100,4 +107,35 @@ check(np.allclose(fit["a"], a_true) and np.allclose(fit["b"], b_true) and np.all
 e65 = life_expectancy(np.full(18, 0.05), np.arange(0, 90, 5))
 check(abs(e65 - 20) < 1e-9, f"사망률 일정(0.05)일 때 65세 기대여명 = 20년 (계산값 {e65:.6f})")
 
+# ---------------------------------------------------------------- 4) 베이지안
+if args.quick:
+    print("SKIP 베이지안 검증 (--quick)")
+    sys.exit(0)
+rng = np.random.default_rng(2026)
+R, X, T = 15, 18, 20
+alpha = np.array([-7.3, -9.0, -8.8, -8.0, -7.6, -7.4, -7.1, -6.7, -6.3,
+                  -5.8, -5.3, -4.9, -4.5, -4.0, -3.4, -2.8, -2.2, -1.5])
+beta = np.linspace(1.5, 0.5, X)
+beta /= beta.sum()
+kappa = np.cumsum(rng.normal(-0.36, 0.25, T))
+kappa -= kappa.mean()
+a_true = rng.normal(0, 0.12, R)
+d_true = rng.normal(0, 0.12, R)
+u_true = rng.normal(0, 0.08, (R, X))
+tc = np.arange(T) - (T - 1) / 2
+log_m = (alpha[None, :, None] + a_true[:, None, None] + u_true[:, :, None]
+         + beta[None, :, None] * (kappa[None, None, :] + d_true[:, None, None] * tc[None, None, :]))
+size = np.exp(rng.uniform(np.log(1e4), np.log(5e5), R))  # 인구 1만~50만 명
+share = np.linspace(1.2, 0.3, X)
+share /= share.sum()
+E_syn = size[:, None, None] * share[None, :, None] * np.ones(T)
+D_syn = rng.poisson(E_syn * np.exp(log_m)).astype(float)
+idata = fit_bayes(D_syn, E_syn, draws=500, tune=1000, chains=4, seed=1)
+lo, hi = np.percentile(np.log(bayes_fitted(idata, T)), [5, 95], axis=0)
+cover = ((log_m >= lo) & (log_m <= hi)).mean()
+check(0.85 <= cover <= 0.95, f"진짜 사망률의 90% 사후구간 포함률 {100 * cover:.1f}% (85~95%면 통과)")
+for name, true_v in (("sigma_a", np.std(a_true, ddof=1)), ("sigma_d", np.std(d_true, ddof=1))):
+    sv = idata.posterior[name].values.ravel()
+    lo_s, hi_s = np.percentile(sv, [5, 95])
+    check(lo_s <= true_v <= hi_s, f"{name}: 실제 지역 간 표준편차 {true_v:.3f} 가 90% 구간 [{lo_s:.3f}, {hi_s:.3f}] 안에 있다")
 print("모든 검증 통과")
