@@ -4,6 +4,5 @@ __pycache__/
 .ipynb_checkpoints/
 .DS_Store
 **/output/
-# 원자료(KOSIS 내려받은 파일)와 모의 자료는 저장소에 올리지 않는다. 각 폴더의 data/README.md 참고
+# 원자료(KOSIS 내려받은 파일)는 저장소에 올리지 않는다. 각 폴더의 data/README.md 참고
 **/data/raw/*.csv
-**/data/synthetic/

@@ -5,13 +5,12 @@
 그다음 전체 자료로 다시 적합해 앞으로 --future 년을 예측한다.
 
 실행:
-    python simulate.py && python run.py --data synthetic     # 모의 자료 (정답을 아는 검증용)
-    python run.py --data kosis                               # data/raw/ 의 실제 KOSIS 자료
-    python run.py --data kosis --sex male --highlight 청도군
-    python run.py --data kosis --holdout 3 --future 10
-    python run.py --data kosis --last-year 2019 --future 0  # 코로나 이전 구간만으로 백테스트
+    python run.py                               # data/raw/ 의 실제 KOSIS 자료
+    python run.py --sex male --highlight 청도군
+    python run.py --holdout 3 --future 10
+    python run.py --last-year 2019 --future 0  # 코로나 이전 구간만으로 백테스트
 
-결과: output/<data>_<sex>/ 에 metrics.csv, region_errors.csv, e65.csv, 그림 3개
+결과: output/<sex>/ 에 metrics.csv, region_errors.csv, e65.csv, 그림 3개
 """
 
 import argparse
@@ -41,15 +40,10 @@ plt.rcParams["axes.unicode_minus"] = False
 
 
 def load(args):
-    if args.data == "synthetic":
-        d, p, prov = HERE / "data/synthetic/deaths.csv", HERE / "data/synthetic/population.csv", "가상도"
-    else:
-        pops = args.pop or sorted(str(f) for f in (HERE / "data/raw").glob("population*.csv"))
-        if not pops:
-            raise SystemExit("data/raw/ 에 population*.csv 인구 파일이 없습니다. data/README.md 를 보세요.")
-        d, p, prov = Path(args.deaths), pops, args.province
-    kind = "yearend" if args.data == "synthetic" else "midyear"  # 모의 자료는 연말 인구로 만들었다
-    df = build_dataset(d, p, province=prov, drop_regions=tuple(args.drop), pop_kind=kind)
+    pops = args.pop or sorted(str(f) for f in (HERE / "data/raw").glob("population*.csv"))
+    if not pops:
+        raise SystemExit("data/raw/ 에 population*.csv 인구 파일이 없습니다. data/README.md 를 보세요.")
+    df = build_dataset(Path(args.deaths), pops, province=args.province, drop_regions=tuple(args.drop), pop_kind="midyear")
     if args.first_year:
         df = df[df["year"] >= args.first_year]
     if args.last_year:
@@ -68,7 +62,7 @@ def poisson_deviance(D, mu):
     return 2 * (term - (D - mu)).sum() / D.size
 
 
-def evaluate(models, D_test, E_test, sizes, rng, truth_m=None):
+def evaluate(models, D_test, E_test, sizes, rng):
     rows, region_rows = [], []
     small = sizes <= np.quantile(sizes, 1 / 3)
     for name, m in models.items():
@@ -85,8 +79,6 @@ def evaluate(models, D_test, E_test, sizes, rng, truth_m=None):
                "작은 지역 MAPE(%)": 100 * ape[small].mean(),
                "90% 구간 포함률(%)": 100 * ((tot_obs >= lo) & (tot_obs <= hi)).mean(),
                "90% 구간 평균 폭(명)": (hi - lo).mean()}
-        if truth_m is not None:  # 모의 자료: 진짜 사망률과의 거리 (관측 잡음이 없는 기준)
-            row["진짜 log m RMSE"] = np.sqrt(((np.log(m.mean(0)) - np.log(truth_m)) ** 2).mean())
         rows.append(row)
         for r in range(D_test.shape[0]):
             region_rows.append({"모델": name, "지역": r, "MAPE(%)": 100 * ape[r].mean()})
@@ -119,7 +111,6 @@ def diagnostics(idata):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", choices=["synthetic", "kosis"], default="synthetic")
     ap.add_argument("--deaths", default=str(HERE / "data/raw/deaths.csv"))
     ap.add_argument("--pop", nargs="*", default=None,
                     help="인구 CSV (여러 개 가능). 기본: data/raw/population*.csv 전부")
@@ -130,15 +121,15 @@ def main():
     ap.add_argument("--sex", choices=["total", "male", "female"], default="total")
     ap.add_argument("--holdout", type=int, default=5, help="백테스트로 가려둘 마지막 연도 수")
     ap.add_argument("--future", type=int, default=10, help="전체 자료로 앞으로 예측할 연도 수 (0이면 생략)")
-    ap.add_argument("--highlight", default=None, help="그림에서 강조할 지역 (기본: 모의=가상군7, KOSIS=청도군)")
+    ap.add_argument("--highlight", default=None, help="그림에서 강조할 지역 (기본: 청도군)")
     ap.add_argument("--draws", type=int, default=500)
     ap.add_argument("--tune", type=int, default=1000)
     ap.add_argument("--chains", type=int, default=4)
     ap.add_argument("--sims", type=int, default=2000, help="Lee–Carter 예측 시뮬레이션 횟수")
     ap.add_argument("--seed", type=int, default=2026)
     args = ap.parse_args()
-    hl = args.highlight or ("가상군7" if args.data == "synthetic" else "청도군")
-    out = HERE / "output" / (f"{args.data}_{args.sex}" + (f"_to{args.last_year}" if args.last_year else ""))
+    hl = args.highlight or "청도군"
+    out = HERE / "output" / (args.sex + (f"_to{args.last_year}" if args.last_year else ""))
     out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
 
@@ -155,13 +146,8 @@ def main():
     models, idata, smr = fit_all(D_tr, E_tr, h, args)
     diag = diagnostics(idata)
     print("  베이지안 진단:", diag)
-    truth_m = None
-    if args.data == "synthetic":
-        t = np.load(HERE / "data/synthetic/truth.npz")
-        order = [list(t["regions"]).index(r) for r in regions]
-        truth_m = t["m"][order][:, :, -h:]
     sizes = E_tr[:, :, -1].sum(1)
-    metrics, reg_err = evaluate(models, D_te, E_te, sizes, rng, truth_m)
+    metrics, reg_err = evaluate(models, D_te, E_te, sizes, rng)
     reg_err["지역"] = [regions[i] for i in reg_err["지역"]]
     reg_err["인구"] = [sizes[regions.index(r)] for r in reg_err["지역"]]
     print(metrics.to_string(index=False))
